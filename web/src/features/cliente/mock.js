@@ -275,6 +275,25 @@ export const mock = {
     actualizar_mi_perfil(a, ctx) {
       const cli = clienteActual(ctx);
       if (!cli) return soloClientes();
+
+      if (a.p_nombre !== undefined) {
+        const nom = String(a.p_nombre || '').trim();
+        if (nom.length < 3) {
+          return ok({ ok: false, motivo: 'Escribe tu nombre completo (mínimo 3 caracteres).' });
+        }
+        cli.nombre = nom;
+        const p = ctx.db.perfiles.find((x) => x.id === cli.id_usuario);
+        if (p) p.nombre = nom;
+      }
+
+      if (a.p_telefono !== undefined) {
+        const tel = String(a.p_telefono || '').trim();
+        if (!/^[0-9]{9}$/.test(tel)) {
+          return ok({ ok: false, motivo: 'El teléfono / WhatsApp debe tener 9 dígitos.' });
+        }
+        cli.telefono = tel;
+      }
+
       if (a.p_fecha_nacimiento !== undefined) {
         const fn = String(a.p_fecha_nacimiento || '').trim();
         if (fn) {
@@ -289,17 +308,24 @@ export const mock = {
         }
         cli.fecha_nacimiento = fn;
       }
+
       if (a.p_foto_url !== undefined) {
         cli.foto_url = String(a.p_foto_url || '');
       }
+
       if (ctx.registrar) {
         ctx.registrar('clientes', 'actualizar_perfil', cli.id_cliente, cli.id_cliente, {
+          nombre: cli.nombre,
+          telefono: cli.telefono,
           fecha_nacimiento: cli.fecha_nacimiento,
           tiene_foto: Boolean(cli.foto_url)
         });
       }
+
       return ok({
         ok: true,
+        nombre: cli.nombre,
+        telefono: cli.telefono,
         fecha_nacimiento: cli.fecha_nacimiento || '',
         foto_url: cli.foto_url || ''
       });
@@ -343,14 +369,18 @@ export const mock = {
       );
     },
 
-    // Reserva de sauna en franja de una hora (solo reserva por cupo y horario, sin exigir membresía de gimnasio).
+    // Reserva de sauna en intervalos de 5 minutos (sin exigir membresía de gimnasio).
     reservar_sauna(a, ctx) {
       const cli = clienteActual(ctx);
       if (!cli) return err('Acceso denegado: solo los clientes reservan por esta vía');
       const { db } = ctx;
       if (cli.estado !== 'activo') return err('Tu cuenta no está activa. Acude a recepción.');
       const slot = new Date(a.p_fecha_hora);
-      slot.setMinutes(0, 0, 0);
+      slot.setSeconds(0, 0);
+      if (Number.isNaN(slot.getTime())) return err('Fecha u hora no válida.');
+      if (slot.getMinutes() % 5 !== 0) {
+        return err('El horario debe elegirse en intervalos de 5 minutos.');
+      }
       if (slot <= new Date()) return err('Elige un horario futuro.');
       if (slot > new Date(Date.now() + 30 * 24 * 3600 * 1000)) {
         return err('Solo se puede reservar con hasta 30 días de anticipación.');
@@ -361,7 +391,7 @@ export const mock = {
       if (hl < s.abre || hl >= s.cierra) return err('Ese horario está fuera del horario de atención.');
       const iso = slot.toISOString();
       const misma = (c) =>
-        c.servicio === 'sauna' && c.fecha_hora_cita.slice(0, 13) === iso.slice(0, 13) && c.estado_asistencia !== 'cancelo';
+        c.servicio === 'sauna' && c.fecha_hora_cita.slice(0, 16) === iso.slice(0, 16) && c.estado_asistencia !== 'cancelo';
       if (db.citas.some((c) => misma(c) && c.id_cliente === cli.id_cliente && c.sede === a.p_sede)) {
         return err('duplicate key value violates unique constraint "citas_sin_duplicado"');
       }
