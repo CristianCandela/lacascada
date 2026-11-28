@@ -189,6 +189,7 @@ export default function MisReservas({ perfil, onAviso }) {
               <input
                 id="cli-reserva-fecha"
                 type="datetime-local"
+                step={300}
                 value={fechaHora}
                 onChange={(e) => setFechaHora(e.target.value)}
                 className="cli-input"
