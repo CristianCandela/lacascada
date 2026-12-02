@@ -5,6 +5,22 @@ import { etiquetaEstadoReserva, formatearFechaPe, claseBadgeEstado, politicaReem
 import PagoSimulado from './PagoSimulado';
 import './estilos.css';
 
+
+const UNA_HORA_MS = 60 * 60 * 1000;
+
+// Fecha mínima en formato local para datetime-local
+function ahoraEnFormatoLocal() {
+  const d = new Date();
+  d.setSeconds(0, 0);
+  d.setMinutes(Math.ceil((d.getMinutes() + 1) / 5) * 5);
+  d.setMinutes(d.getMinutes() - d.getTimezoneOffset());
+  return d.toISOString().slice(0, 16);
+}
+
+const estadoDe = (r) => r.estado || r.estado_asistencia;
+const esActiva = (r) => estadoDe(r) === 'pendiente';
+const tiempoDe = (r) => new Date(r.fecha_hora_cita || r.fecha_hora).getTime();
+
 export default function MisReservas({ perfil, onAviso }) {
   const [reservas, setReservas] = useState([]);
   const [sede, setSede] = useState('Túpac Amaru');
@@ -71,6 +87,21 @@ export default function MisReservas({ perfil, onAviso }) {
   const tieneAforo = Boolean(cupos && Number(cupos.capacidad) > 0);
   const turnoLleno = Boolean(tieneAforo && Number(cupos.libres) <= 0);
 
+  // Valores derivados (se calculan en cada render)
+  const ahoraLocal = ahoraEnFormatoLocal();
+
+  const reservasOrdenadas = [...reservas].sort((a, b) => {
+    if (esActiva(a) !== esActiva(b)) return esActiva(a) ? -1 : 1;
+    return esActiva(a) ? tiempoDe(a) - tiempoDe(b) : tiempoDe(b) - tiempoDe(a);
+  });
+
+  // Cada turno dura 1 hora: no se permiten turnos superpuestos (en cualquier sede)
+  const turnoSolapado = Boolean(fechaHora) && reservas.some((r) => {
+    if (!esActiva(r)) return false;
+    return Math.abs(tiempoDe(r) - new Date(fechaHora).getTime()) < UNA_HORA_MS;
+  });
+
+
   const handleReservar = async (e) => {
     e.preventDefault();
     if (!fechaHora) {
@@ -81,10 +112,18 @@ export default function MisReservas({ perfil, onAviso }) {
       if (onAviso) onAviso('El turno seleccionado ya no tiene cupos libres.', 'error');
       return;
     }
+    if (turnoSolapado) {
+      if (onAviso) onAviso('Ya tienes un turno que se cruza con ese horario. Cada turno dura 1 hora.', 'error');
+      return;
+    }
 
     const fechaObj = new Date(fechaHora);
     if (Number.isNaN(fechaObj.getTime())) {
       if (onAviso) onAviso('Fecha u hora inválida.', 'error');
+      return;
+    }
+    if (fechaObj.getTime() < Date.now()) {
+      if (onAviso) onAviso('No puedes reservar en una fecha pasada.', 'error');
       return;
     }
 
@@ -190,6 +229,7 @@ export default function MisReservas({ perfil, onAviso }) {
                 id="cli-reserva-fecha"
                 type="datetime-local"
                 step={300}
+                min={ahoraLocal}
                 value={fechaHora}
                 onChange={(e) => setFechaHora(e.target.value)}
                 className="cli-input"
@@ -205,9 +245,15 @@ export default function MisReservas({ perfil, onAviso }) {
               </p>
             )}
 
+            {turnoSolapado && (
+              <p className="ayuda" role="alert" style={{ margin: 0, color: '#b45309' }}>
+                Ya tienes un turno reservado a esa hora. Cada turno dura 1 hora, así que elige un horario que empiece al menos 1 hora antes o después.
+              </p>
+            )}
+
             <button
               type="submit"
-              disabled={cargando || turnoLleno}
+              disabled={cargando || turnoLleno || turnoSolapado}
               className="cli-btn-primario"
             >
               {cargando ? 'Agendando...' : turnoLleno ? 'Turno lleno' : 'Agendar Turno'}
@@ -221,9 +267,9 @@ export default function MisReservas({ perfil, onAviso }) {
             <span className="cli-badge cli-badge-neutro">{reservas.length}</span>
           </div>
 
-          {reservas.length > 0 ? (
+          {reservasOrdenadas.length > 0 ? (
             <ul className="cli-lista">
-              {reservas.map((reserva) => (
+              {reservasOrdenadas.map((reserva) => (
                 <li key={reserva.id_cita} className="cli-item-reserva">
                   <div className="cli-reserva-meta">
                     <span className="cli-reserva-titulo">

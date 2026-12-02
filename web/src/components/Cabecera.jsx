@@ -42,9 +42,11 @@ export function guardarFotoPerfil(perfil, fotoUrl) {
 // Barra superior. Con sesión: fecha de hoy + usuario. Sin sesión (página pública): solo la marca.
 export default function Cabecera({ perfil, onSalir }) {
   const [fotoBarra, setFotoBarra] = useState(() => leerFotoPerfil(perfil));
+  const [fotoRota, setFotoRota] = useState(false);
 
   useEffect(() => {
     setFotoBarra(leerFotoPerfil(perfil));
+    setFotoRota(false);
   }, [perfil]);
 
   useEffect(() => {
@@ -68,9 +70,9 @@ export default function Cabecera({ perfil, onSalir }) {
     };
   }, [perfil]);
 
-  const f = new Date().toLocaleDateString('es-PE', { weekday: 'long', day: 'numeric', month: 'long' });
+  const f = new Date().toLocaleDateString('es-PE', { weekday: 'long', day: 'numeric', month: 'long', timeZone: 'America/Lima'});
   const hoy = f.charAt(0).toUpperCase() + f.slice(1);
-  const fotoMostrada = fotoBarra || perfil?.foto_url || '';
+  const fotoMostrada = fotoRota ? '' : (fotoBarra || perfil?.foto_url || '');
 
   return (
     <header className="barra">
@@ -87,7 +89,7 @@ export default function Cabecera({ perfil, onSalir }) {
               alt={perfil.nombre || 'Foto de perfil'}
               className="avatar"
               style={{ objectFit: 'cover' }}
-              onError={() => setFotoBarra('')}
+              onError={() => setFotoRota(true)}
             />
           ) : (
             <span className="avatar azul" aria-hidden="true">{iniciales(perfil.nombre)}</span>
