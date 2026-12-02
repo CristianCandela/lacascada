@@ -11,6 +11,7 @@ import pandas as pd
 
 RUTA_MODELO = os.path.join(os.path.dirname(os.path.abspath(__file__)), "modelo_no_show.joblib")
 TZ = "America/Lima"
+MOMENTO_PRED_H = 2
 DIAS = ["lun", "mar", "mie", "jue", "vie", "sab", "dom"]
 SERVICIOS, SEDES = {"sauna", "gimnasio"}, {"Túpac Amaru", "Santa Rosa", "Año Nuevo"}
 _BUNDLE = None
@@ -29,6 +30,11 @@ def cargar_modelo(ruta=RUTA_MODELO):
 def _ts(valor):
     return None if valor in (None, "") else pd.Timestamp(valor).tz_convert(TZ) if pd.Timestamp(valor).tzinfo else pd.Timestamp(valor).tz_localize(TZ)
 
+def _evento_valido(valor, cita):
+    t = _ts(valor)
+    if t is None:
+        return 0
+    return int(t <= cita - pd.Timedelta(hours=MOMENTO_PRED_H))
 
 def construir_features(r):
     # Misma lógica que la preparación del notebook (evita desfase entre entrenamiento y producción).
@@ -52,8 +58,8 @@ def construir_features(r):
         "servicio": r["servicio"],
         "sede": "Túpac Amaru" if r["sede"] == "Año Nuevo" else r["sede"],
         "dia_semana": DIAS[cita.dayofweek],
-        "recordatorio_enviado": int(bool(r.get("recordatorio_enviado_en"))),
-        "confirmada": int(bool(r.get("confirmada_en"))),
+        "recordatorio_enviado": _evento_valido(r.get("recordatorio_enviado_en"), cita),
+        "confirmada": _evento_valido(r.get("confirmada_en"), cita),
         "fin_de_semana": int(cita.dayofweek >= 5),
     }
     return pd.DataFrame([fila])

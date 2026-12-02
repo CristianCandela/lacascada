@@ -5,3 +5,10 @@ web/dist-mock/
 web/tests/capturas/
 .env
 .env.local
+
+# Python
+ml/.venv/
+.venv/
+__pycache__/
+*.pyc
+desktop.ini
