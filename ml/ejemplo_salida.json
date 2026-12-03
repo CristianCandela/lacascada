@@ -1,20 +1,24 @@
 [
   {
     "id_cita": "ejemplo-001",
-    "prob_no_show": 0.3231,
-    "umbral": 0.22,
+    "prob_no_show": 0.4606,
+    "umbral": 0.25,
     "pred_no_show": 1,
     "nivel_riesgo": "alto",
+    "segmento_cliente": "Intermitente con riesgo histórico",
     "accion_sugerida": "Enviar recordatorio por WhatsApp (wa.me) y pedir confirmación; priorizar en «Citas por recordar»",
-    "version_modelo": "apf3-g04-v1"
+    "version_modelo": "apf3-g04-v2",
+    "fecha_version": "2026-11-30"
   },
   {
     "id_cita": "ejemplo-002",
-    "prob_no_show": 0.0983,
-    "umbral": 0.22,
+    "prob_no_show": 0.0864,
+    "umbral": 0.25,
     "pred_no_show": 0,
     "nivel_riesgo": "bajo",
+    "segmento_cliente": "Socio habitual de Gimnasio",
     "accion_sugerida": "Sin acción adicional",
-    "version_modelo": "apf3-g04-v1"
+    "version_modelo": "apf3-g04-v2",
+    "fecha_version": "2026-11-30"
   }
 ]

@@ -1,6 +1,7 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { supabase } from '../../lib/supabase';
 import { validarPlan, generarMensajeReactivacion, MOTIVOS_VALIDOS } from './logica';
+import { obtenerAnaliticaMLAdmin } from '../../services/prediccionNoShow';
 import './estilos.css';
 
 // 1. PANTALLA: PLANES Y MEMBRESÍAS (usa las tablas `planes` y `membresias` del contrato)
@@ -351,7 +352,7 @@ export function PantallaReactivacion({ perfil }) {
   );
 }
 
-// 3. PANTALLA: PERSONAL (lee `perfiles` de la base compartida y horaros de `sedes`)
+// 3. PANTALLA: PERSONAL (lee `perfiles` de la base compartida y horarios de `sedes`)
 export function PantallaPersonal({ perfil }) {
   const [personal, setPersonal] = useState([]);
   const [sedes, setSedes] = useState([]);
@@ -433,6 +434,250 @@ export function PantallaPersonal({ perfil }) {
           </table>
         </div>
       </div>
+    </div>
+  );
+}
+
+// 4. PANTALLA: ANALÍTICA PREDICTIVA ML Y AUDITORÍA (PROY · Gradient Boosting v2 + K-Means)
+export function PantallaAnaliticaML({ perfil }) {
+  const [analitica, setAnalitica] = useState(null);
+  const [cargando, setCargando] = useState(true);
+  const [errorML, setErrorML] = useState(null);
+
+  const esAdmin = !perfil || perfil.rol === 'administrador';
+
+  const cargarAnalitica = useCallback(async () => {
+    try {
+      setCargando(true);
+      setErrorML(null);
+      const data = await obtenerAnaliticaMLAdmin();
+      setAnalitica(data);
+    } catch (err) {
+      setErrorML(err.message || 'No se pudo cargar la analítica predictiva ML.');
+    } finally {
+      setCargando(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (esAdmin) cargarAnalitica();
+  }, [esAdmin, cargarAnalitica]);
+
+  if (!esAdmin) return <p className="vacio">Acceso denegado: solo el administrador.</p>;
+
+  const handleExportarAuditoria = () => {
+    if (!analitica?.auditoria?.length) return;
+    const blob = new Blob([JSON.stringify(analitica.auditoria, null, 2)], {
+      type: 'application/json;charset=utf-8'
+    });
+    const url = URL.createObjectURL(blob);
+    const enlace = document.createElement('a');
+    enlace.href = url;
+    enlace.download = `auditoria_ml_lacascada_${new Date().toISOString().slice(0, 10)}.json`;
+    enlace.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const filasServicios = analitica
+    ? [
+        { key: 'sauna', nombre: 'Sauna', tarifa: 25, ...analitica.resumenServicios.sauna },
+        { key: 'gimnasio', nombre: 'Gimnasio', tarifa: 15, ...analitica.resumenServicios.gimnasio }
+      ]
+    : [];
+
+  const listaSegmentos = analitica ? Object.entries(analitica.conteoSegmentos || {}) : [];
+
+  return (
+    <div className="adm-seccion">
+      <div className="adm-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px' }}>
+        <div>
+          <h2>Analítica Predictiva ML · No-Shows y Segmentación</h2>
+          <p>
+            Monitoreo ejecutivo de riesgo de inasistencia (Sauna y Gimnasio), ingresos en riesgo (S/),
+            clústeres K-Means y registro de auditoría en vivo.
+          </p>
+        </div>
+        <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+          <button type="button" className="adm-btn-sm" onClick={cargarAnalitica} disabled={cargando}>
+            {cargando ? 'Calculando...' : 'Actualizar métricas ML'}
+          </button>
+          <button
+            type="button"
+            className="adm-btn adm-btn-primario"
+            onClick={handleExportarAuditoria}
+            disabled={!analitica?.auditoria?.length}
+          >
+            Exportar Auditoría JSON ({analitica?.auditoria?.length || 0})
+          </button>
+        </div>
+      </div>
+
+      {errorML && <div className="adm-alerta-error">{errorML}</div>}
+
+      {analitica?.modoRespaldoActivo && (
+        <div
+          style={{
+            backgroundColor: '#fef3c7',
+            border: '1px solid #f59e0b',
+            color: '#92400e',
+            borderRadius: '8px',
+            padding: '10px 14px',
+            marginBottom: '14px',
+            fontSize: '0.9rem'
+          }}
+        >
+          <strong>Degradación controlada activa:</strong> El servicio FastAPI externo no respondió a tiempo;
+          las métricas se calcularon con la regla heurística de respaldo.
+        </div>
+      )}
+
+      {cargando && !analitica ? (
+        <div className="adm-card"><p>Procesando inferencias y segmentación K-Means...</p></div>
+      ) : analitica ? (
+        <>
+          <div
+            style={{
+              display: 'grid',
+              gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))',
+              gap: '12px',
+              marginBottom: '16px'
+            }}
+          >
+            <div className="adm-card" style={{ marginBottom: 0 }}>
+              <small style={{ color: '#64748b' }}>Citas pendientes evaluadas</small>
+              <div style={{ fontSize: '1.6rem', fontWeight: 700 }}>{analitica.totalPendientes}</div>
+            </div>
+            <div className="adm-card" style={{ marginBottom: 0 }}>
+              <small style={{ color: '#64748b' }}>Alertas de Riesgo Alto (≥ 25%)</small>
+              <div style={{ fontSize: '1.6rem', fontWeight: 700, color: '#b91c1c' }}>
+                {analitica.totalAltoRiesgo}
+              </div>
+            </div>
+            <div className="adm-card" style={{ marginBottom: 0 }}>
+              <small style={{ color: '#64748b' }}>Ingresos en riesgo estimados</small>
+              <div style={{ fontSize: '1.6rem', fontWeight: 700, color: '#b45309' }}>
+                S/ {analitica.totalIngresosRiesgo.toFixed(2)}
+              </div>
+            </div>
+            <div className="adm-card" style={{ marginBottom: 0 }}>
+              <small style={{ color: '#64748b' }}>Versión del modelo activo</small>
+              <div style={{ fontSize: '1.1rem', fontWeight: 700, marginTop: '6px' }}>
+                <code>{analitica.versionActiva}</code>
+              </div>
+            </div>
+          </div>
+
+          <div className="adm-card">
+            <h3>Comparativa por Servicio (Sauna vs. Gimnasio)</h3>
+            <div className="adm-tabla-wrap">
+              <table className="adm-tabla">
+                <thead>
+                  <tr>
+                    <th>Servicio</th>
+                    <th>Tarifa ref.</th>
+                    <th>Pendientes</th>
+                    <th>Riesgo Alto</th>
+                    <th>% Riesgo</th>
+                    <th>Ingresos en Riesgo</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {filasServicios.map((s) => {
+                    const pct = s.total > 0 ? ((s.altoRiesgo / s.total) * 100).toFixed(1) : '0.0';
+                    return (
+                      <tr key={s.key}>
+                        <td><strong>{s.nombre}</strong></td>
+                        <td>S/ {s.tarifa.toFixed(2)}</td>
+                        <td>{s.total}</td>
+                        <td><span className="adm-badge-alerta">{s.altoRiesgo}</span></td>
+                        <td>{pct}%</td>
+                        <td><strong>S/ {s.ingresosEnRiesgo.toFixed(2)}</strong></td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div className="adm-card">
+            <h3>Segmentación de Clientes (Clustering K-Means · k=3)</h3>
+            {listaSegmentos.length === 0 ? (
+              <p>No hay citas pendientes para segmentar en este momento.</p>
+            ) : (
+              <div className="adm-tabla-wrap">
+                <table className="adm-tabla">
+                  <thead>
+                    <tr>
+                      <th>Perfil de Clúster (K-Means)</th>
+                      <th>Citas Asignadas</th>
+                      <th>Estrategia Operativa Recomendada</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {listaSegmentos.map(([perfilKm, cantidad]) => (
+                      <tr key={perfilKm}>
+                        <td><span className="adm-badge-servicio">{perfilKm}</span></td>
+                        <td><strong>{cantidad}</strong></td>
+                        <td>
+                          {perfilKm.includes('riesgo')
+                            ? 'Confirmación obligatoria vía WhatsApp 12 h antes del turno.'
+                            : perfilKm.includes('Sauna')
+                            ? 'Recordatorio preventivo para turnos nocturnos y fines de semana.'
+                            : 'Fidelización y control estándar de asistencia.'}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+
+          <div className="adm-card">
+            <h3>Registro de Auditoría ML en Vivo (Últimas {Math.min(analitica.auditoria.length, 15)} inferencias)</h3>
+            <p style={{ fontSize: '0.85rem', color: '#64748b', marginBottom: '10px' }}>
+              Trazabilidad anonimizada (Ley N.° 29733): entrada, probabilidad, umbral, decisión, segmento y versión.
+            </p>
+            {analitica.auditoria.length === 0 ? (
+              <p>Aún no hay inferencias registradas en esta sesión.</p>
+            ) : (
+              <div className="adm-tabla-wrap">
+                <table className="adm-tabla">
+                  <thead>
+                    <tr>
+                      <th>Fecha / Hora</th>
+                      <th>ID Cita</th>
+                      <th>Servicio · Sede</th>
+                      <th>Probabilidad</th>
+                      <th>Decisión</th>
+                      <th>Segmento K-Means</th>
+                      <th>Versión</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {analitica.auditoria.slice(0, 15).map((reg) => (
+                      <tr key={reg.id_auditoria}>
+                        <td>{new Date(reg.fecha_hora_prediccion).toLocaleString('es-PE')}</td>
+                        <td><code>{String(reg.id_cita).slice(0, 12)}</code></td>
+                        <td>{String(reg.servicio).toUpperCase()} · {reg.sede}</td>
+                        <td><strong>{(Number(reg.prob_no_show) * 100).toFixed(1)}%</strong></td>
+                        <td>
+                          <span className={reg.nivel_riesgo === 'alto' ? 'adm-badge-alerta' : 'adm-badge-activo'}>
+                            {reg.nivel_riesgo === 'alto' ? 'ALTO (1)' : 'BAJO (0)'}
+                          </span>
+                        </td>
+                        <td>{reg.segmento_cliente}</td>
+                        <td><code>{reg.version_modelo}</code></td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        </>
+      ) : null}
     </div>
   );
 }
