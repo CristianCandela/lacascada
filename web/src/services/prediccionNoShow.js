@@ -71,13 +71,32 @@ function predecirConReglaRespaldo(payload, motivo = "Servicio ML no disponible")
   };
 }
 
+function leerAuditoriaLocal() {
+  if (typeof window === "undefined") return [];
+  try {
+    const raw = window.localStorage.getItem(STORAGE_AUDITORIA_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function generarIdAuditoria() {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID();
+  }
+  return `aud-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
 /**
- * Registra cada predicción en localStorage (entrada, salida, probabilidad, versión y fecha/hora).
+ * Registra cada predicción en Supabase (`auditoria_predicciones_ml`) y mantiene
+ * respaldo en `localStorage` para el modo mock o sin conexión.
  */
-function registrarAuditoriaML(payloads, predicciones) {
+async function registrarAuditoriaML(payloads, predicciones) {
   if (typeof window === "undefined") return;
   try {
-    const actuales = obtenerAuditoriaML();
+    const actuales = leerAuditoriaLocal();
     const ahoraIso = new Date().toISOString();
     const mapaPayload = new Map(payloads.map((p) => [p.id_cita, p]));
 
@@ -95,15 +114,17 @@ function registrarAuditoriaML(payloads, predicciones) {
         if (reciente) return null;
 
         return {
-          id_auditoria: `${pred.id_cita}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-          id_cita: pred.id_cita,
-          servicio: entrada.servicio || "sauna",
+          id_auditoria: generarIdAuditoria(),
+          id_cita: String(pred.id_cita),
+          servicio: String(entrada.servicio || "sauna").toLowerCase().includes("gim")
+            ? "gimnasio"
+            : "sauna",
           sede: entrada.sede || "Túpac Amaru",
           entrada,
-          prob_no_show: pred.prob_no_show,
-          umbral: pred.umbral,
-          pred_no_show: pred.pred_no_show,
-          nivel_riesgo: pred.nivel_riesgo,
+          prob_no_show: Number(pred.prob_no_show ?? 0),
+          umbral: Number(pred.umbral ?? 0.25),
+          pred_no_show: Number(pred.pred_no_show ?? 0),
+          nivel_riesgo: pred.nivel_riesgo === "alto" ? "alto" : "bajo",
           segmento_cliente: pred.segmento_cliente || "Sin segmentar",
           version_modelo: pred.version_modelo || "apf3-g04-v2",
           modo_respaldo: Boolean(pred.modo_respaldo),
@@ -112,24 +133,40 @@ function registrarAuditoriaML(payloads, predicciones) {
       })
       .filter(Boolean);
 
-    if (nuevos.length > 0) {
-      const consolidado = [...nuevos, ...actuales].slice(0, 250);
-      window.localStorage.setItem(STORAGE_AUDITORIA_KEY, JSON.stringify(consolidado));
+    if (nuevos.length === 0) return;
+
+    const consolidado = [...nuevos, ...actuales].slice(0, 250);
+    window.localStorage.setItem(STORAGE_AUDITORIA_KEY, JSON.stringify(consolidado));
+
+    if (import.meta.env.VITE_MODO_MOCK !== "true") {
+      await supabase.from("auditoria_predicciones_ml").insert(nuevos);
     }
   } catch {
-    // Ignorar errores de cuota de almacenamiento
+    // Si está en modo mock o sin conexión a BD, conserva el respaldo local sin bloquear el flujo
   }
 }
 
-export function obtenerAuditoriaML() {
-  if (typeof window === "undefined") return [];
-  try {
-    const raw = window.localStorage.getItem(STORAGE_AUDITORIA_KEY);
-    const parsed = raw ? JSON.parse(raw) : [];
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
+export async function obtenerAuditoriaML() {
+  const local = leerAuditoriaLocal();
+  if (import.meta.env.VITE_MODO_MOCK === "true") {
+    return local;
   }
+
+  try {
+    const { data, error } = await supabase
+      .from("auditoria_predicciones_ml")
+      .select("*")
+      .order("fecha_hora_prediccion", { ascending: false })
+      .limit(100);
+
+    if (!error && Array.isArray(data) && data.length > 0) {
+      return data;
+    }
+  } catch {
+    // Fallback a localStorage si no hay sesión/red o la consulta no devuelve filas
+  }
+
+  return local;
 }
 
 /**
@@ -219,7 +256,7 @@ export async function obtenerCitasPriorizadas() {
     }
   }
 
-  registrarAuditoriaML(payloads, predicciones);
+  await registrarAuditoriaML(payloads, predicciones);
 
   const mapaPred = new Map(predicciones.map((p) => [p.id_cita, p]));
 
@@ -238,7 +275,7 @@ export async function obtenerCitasPriorizadas() {
  */
 export async function obtenerAnaliticaMLAdmin() {
   const citasEvaluadas = await obtenerCitasPriorizadas();
-  const auditoria = obtenerAuditoriaML();
+  const auditoria = await obtenerAuditoriaML();
 
   const resumenServicios = {
     sauna: { total: 0, altoRiesgo: 0, ingresosEnRiesgo: 0 },
