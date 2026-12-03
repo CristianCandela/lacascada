@@ -1,6 +1,8 @@
-Modelo,Accuracy,Precision,Recall,F1,F2,ROC-AUC,PR-AUC
-Línea base 1: siempre «asistirá»,0.8,0.0,0.0,0.0,0.0,0.5,0.2
-Línea base 2: regla heurística del MVP,0.7614,0.359,0.2456,0.2917,0.2622,,
-Regresión logística,0.6912,0.2817,0.3509,0.3125,0.3344,0.666,0.3556
-Árbol de decisión,0.6807,0.2875,0.4035,0.3358,0.3734,0.6327,0.2937
-Gradient Boosting (seleccionado),0.7228,0.3472,0.4386,0.3876,0.4167,0.6802,0.3725
+Modelo,Accuracy,Precision,Recall,F1,F2,ROC_AUC,PR_AUC
+Base 1: Dummy,0.8,0.0,0.0,0.0,0.0,0.5,0.2
+Base 2: Regla MVP,0.737,0.286,0.211,0.242,0.222,,
+APF3 Entregado (apf3-g04-v1),0.723,0.347,0.439,0.388,0.417,0.68,0.373
+APF3 Corregido: LR,0.674,0.324,0.579,0.415,0.5,0.656,0.323
+APF3 Corregido: Árbol,0.519,0.25,0.702,0.369,0.515,0.568,0.232
+APF3 Corregido: GB,0.677,0.327,0.579,0.418,0.502,0.67,0.341
+PROY: GB v2 (apf3-g04-v2 @ 0.25),0.73,0.372,0.509,0.43,0.474,0.669,0.324
