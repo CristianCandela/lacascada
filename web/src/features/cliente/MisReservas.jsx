@@ -1,7 +1,8 @@
 // web/src/features/cliente/MisReservas.jsx
 import React, { useState, useEffect, useCallback } from 'react';
 import { supabase } from '../../lib/supabase';
-import { etiquetaEstadoReserva, formatearFechaPe, claseBadgeEstado } from './logica';
+import { etiquetaEstadoReserva, formatearFechaPe, claseBadgeEstado, politicaReembolso, HORAS_REEMBOLSO } from './logica';
+import PagoSimulado from './PagoSimulado';
 import './estilos.css';
 
 export default function MisReservas({ perfil, onAviso }) {
@@ -10,14 +11,18 @@ export default function MisReservas({ perfil, onAviso }) {
   const [fechaHora, setFechaHora] = useState('');
   const [cupos, setCupos] = useState(null);
   const [cargando, setCargando] = useState(false);
+  const [pagando, setPagando] = useState(null); // reserva que se está pagando (ventana de pago)
 
   const cargarReservas = useCallback(async () => {
     try {
       const { data, error } = await supabase.rpc('mis_reservas');
       if (error) throw error;
-      setReservas(Array.isArray(data) ? data : []);
+      const lista = Array.isArray(data) ? data : [];
+      setReservas(lista);
+      return lista;
     } catch (err) {
       if (onAviso) onAviso(err.message || 'No se pudieron cargar tus reservas.', 'error');
+      return [];
     }
   }, [onAviso]);
 
@@ -95,7 +100,10 @@ export default function MisReservas({ perfil, onAviso }) {
         if (onAviso) onAviso('¡Reserva de sauna agendada con éxito!', 'exito');
         setFechaHora('');
         setCupos(null);
-        await cargarReservas();
+        const lista = await cargarReservas();
+        // El pago se ofrece de inmediato; si el cliente lo cierra, la reserva queda «por pagar».
+        const nueva = lista.find((r) => r.id_cita === data);
+        if (nueva && nueva.estado_pago === 'pendiente') setPagando(nueva);
       } else {
         if (onAviso) onAviso('No se pudo registrar la reserva.', 'error');
       }
@@ -106,16 +114,30 @@ export default function MisReservas({ perfil, onAviso }) {
     }
   };
 
-  const handleCancelar = async (idCita) => {
+  const handleCancelar = async (reserva) => {
+    const pol = politicaReembolso(reserva);
+    const soles = `S/ ${pol.monto.toFixed(2)}`;
+    const pregunta = !pol.pagada
+      ? '¿Cancelar esta reserva?'
+      : pol.reembolsa
+        ? `¿Cancelar esta reserva? Se te reembolsarán ${soles} por el mismo medio de pago.`
+        : `Faltan menos de ${HORAS_REEMBOLSO} horas para tu turno: si cancelas, NO habrá reembolso de ${soles}. ¿Cancelar de todos modos?`;
+    if (!window.confirm(pregunta)) return;
     setCargando(true);
     try {
       const { data, error } = await supabase.rpc('cancelar_reserva', {
-        p_id_cita: idCita
+        p_id_cita: reserva.id_cita
       });
       if (error) throw error;
 
       if (data?.ok) {
-        if (onAviso) onAviso('Reserva cancelada correctamente.', 'exito');
+        if (onAviso) {
+          onAviso(data.reembolso
+            ? `Reserva cancelada. Te reembolsaremos S/ ${Number(data.monto).toFixed(2)} por el mismo medio de pago (reembolso simulado).`
+            : data.monto != null
+              ? `Reserva cancelada. Como faltaban menos de ${HORAS_REEMBOLSO} horas, el pago no se reembolsa.`
+              : 'Reserva cancelada correctamente.', 'exito');
+        }
         await cargarReservas();
       } else {
         if (onAviso) onAviso(data?.motivo || 'Error al cancelar reserva.', 'error');
@@ -129,84 +151,145 @@ export default function MisReservas({ perfil, onAviso }) {
 
   return (
     <div className="cli-contenedor">
-      <div className="pag-cab">
+      <div className="pag-cab cli-pag-cab">
         <div>
           <h1>Reservas de Sauna</h1>
           <p className="ayuda">Agenda y administra tus turnos de sauna en nuestras sedes.</p>
         </div>
       </div>
 
-      <div className="tarjeta">
-        <h2>Nueva Reserva</h2>
-        <form onSubmit={handleReservar} className="cli-form-reserva">
-          <label className="cli-label">Sede:</label>
-          <select value={sede} onChange={(e) => setSede(e.target.value)} className="cli-input">
-            <option value="Túpac Amaru">Sede Túpac Amaru (Av. Túpac Amaru 6912)</option>
-            <option value="Santa Rosa">Sede Santa Rosa (Av. Túpac Amaru 1857)</option>
-          </select>
+      <div className="cli-grid-2">
+        <div className="tarjeta">
+          <div className="cli-membresia-cab">
+            <h2 className="cli-membresia-titulo">Nueva Reserva</h2>
+            {tieneAforo && (
+              <span className={`cli-badge ${turnoLleno ? 'cli-badge-cancelo' : 'cli-badge-asistio'}`}>
+                {turnoLleno ? 'Sin cupos' : `${cupos.libres}/${cupos.capacidad} libres`}
+              </span>
+            )}
+          </div>
 
-          <label className="cli-label">Fecha y Hora:</label>
-          <input
-            type="datetime-local"
-            value={fechaHora}
-            onChange={(e) => setFechaHora(e.target.value)}
-            className="cli-input"
-          />
+          <form onSubmit={handleReservar} className="cli-form-reserva cli-modal-form">
+            <div>
+              <label className="cli-label" htmlFor="cli-reserva-sede">Sede:</label>
+              <select
+                id="cli-reserva-sede"
+                value={sede}
+                onChange={(e) => setSede(e.target.value)}
+                className="cli-input"
+                style={{ width: '100%' }}
+              >
+                <option value="Túpac Amaru">Sede Túpac Amaru (Av. Túpac Amaru 6912)</option>
+                <option value="Santa Rosa">Sede Santa Rosa (Av. Túpac Amaru 1857)</option>
+              </select>
+            </div>
 
-          {tieneAforo && (
-            <p className="ayuda" role="status">
-              {turnoLleno
-                ? 'Turno lleno (0 cupos disponibles).'
-                : `Cupos libres para sauna: ${cupos.libres} de ${cupos.capacidad}`}
-            </p>
+            <div>
+              <label className="cli-label" htmlFor="cli-reserva-fecha">Fecha y Hora:</label>
+              <input
+                id="cli-reserva-fecha"
+                type="datetime-local"
+                step={300}
+                value={fechaHora}
+                onChange={(e) => setFechaHora(e.target.value)}
+                className="cli-input"
+                style={{ width: '100%' }}
+              />
+            </div>
+
+            {tieneAforo && (
+              <p className="ayuda" role="status" style={{ margin: 0 }}>
+                {turnoLleno
+                  ? 'Turno lleno (0 cupos disponibles).'
+                  : `Cupos libres para sauna: ${cupos.libres} de ${cupos.capacidad}`}
+              </p>
+            )}
+
+            <button
+              type="submit"
+              disabled={cargando || turnoLleno}
+              className="cli-btn-primario"
+            >
+              {cargando ? 'Agendando...' : turnoLleno ? 'Turno lleno' : 'Agendar Turno'}
+            </button>
+          </form>
+        </div>
+
+        <div className="tarjeta">
+          <div className="cli-membresia-cab">
+            <h2 className="cli-membresia-titulo">Mis Turnos Agendados</h2>
+            <span className="cli-badge cli-badge-neutro">{reservas.length}</span>
+          </div>
+
+          {reservas.length > 0 ? (
+            <ul className="cli-lista">
+              {reservas.map((reserva) => (
+                <li key={reserva.id_cita} className="cli-item-reserva">
+                  <div className="cli-reserva-meta">
+                    <span className="cli-reserva-titulo">
+                      {reserva.servicio
+                        ? reserva.servicio.charAt(0).toUpperCase() + reserva.servicio.slice(1)
+                        : 'Sauna'}{' '}
+                      — Sede {reserva.sede}
+                    </span>
+                    <span className="cli-reserva-sub">
+                      {formatearFechaPe(reserva.fecha_hora_cita || reserva.fecha_hora)}
+                    </span>
+                    {reserva.estado_pago === 'pendiente' && (reserva.estado_asistencia === 'pendiente') && (
+                      <div className="cli-pago-nota" data-pago="pendiente">
+                        Por pagar{reserva.tarifa_aplicada != null ? `: S/ ${Number(reserva.tarifa_aplicada).toFixed(2)}` : ''} · paga ahora en línea o en recepción al llegar
+                      </div>
+                    )}
+                    {reserva.estado_pago === 'pagada' && reserva.tarifa_aplicada != null && reserva.estado_asistencia !== 'cancelo' && (
+                      <div className="cli-pago-nota ok" data-pago="pagada">
+                        Pagado: S/ {Number(reserva.tarifa_aplicada).toFixed(2)}
+                        {reserva.estado_asistencia === 'pendiente' && <small> · reembolso si cancelas con {HORAS_REEMBOLSO} h o más de anticipación</small>}
+                      </div>
+                    )}
+                    {reserva.estado_pago === 'reembolsada' && (
+                      <div className="cli-pago-nota ok" data-pago="reembolsada">
+                        Reembolsado: S/ {Number(reserva.tarifa_aplicada || 0).toFixed(2)} por el mismo medio de pago
+                      </div>
+                    )}
+                    {reserva.estado_pago === 'pagada' && reserva.estado_asistencia === 'cancelo' && (
+                      <div className="cli-pago-nota" data-pago="retenido">Cancelada con menos de {HORAS_REEMBOLSO} h de anticipación: el pago no se reembolsa</div>
+                    )}
+                  </div>
+                  <div className="cli-acciones">
+                    <span className={`cli-badge ${claseBadgeEstado(reserva.estado || reserva.estado_asistencia)}`}>
+                      {etiquetaEstadoReserva(reserva.estado || reserva.estado_asistencia)}
+                    </span>
+                    {reserva.estado_pago === 'pendiente' && reserva.estado_asistencia === 'pendiente' && (
+                      <button type="button" data-accion="pagar-reserva" className="cli-btn-primario cli-btn-pagar" disabled={cargando} onClick={() => setPagando(reserva)}>
+                        Pagar ahora
+                      </button>
+                    )}
+                    {(reserva.estado === 'pendiente' || reserva.estado_asistencia === 'pendiente') && (
+                      <button
+                        onClick={() => handleCancelar(reserva)}
+                        disabled={cargando}
+                        className="cli-btn-cancelar"
+                      >
+                        Cancelar
+                      </button>
+                    )}
+                  </div>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="ayuda">No tienes reservas registradas.</p>
           )}
-
-          <button
-            type="submit"
-            disabled={cargando || turnoLleno}
-            className="cli-btn-primario"
-          >
-            {cargando ? 'Agendando...' : turnoLleno ? 'Turno lleno' : 'Agendar Turno'}
-          </button>
-        </form>
+        </div>
       </div>
 
-      <div className="tarjeta">
-        <h2>Mis Turnos Agendados</h2>
-        {reservas.length > 0 ? (
-          <ul className="cli-lista">
-            {reservas.map((reserva) => (
-              <li key={reserva.id_cita} className="cli-item-reserva">
-                <div>
-                  <strong>
-                    {reserva.servicio
-                      ? reserva.servicio.charAt(0).toUpperCase() + reserva.servicio.slice(1)
-                      : 'Sauna'}
-                  </strong>{' '}
-                  — Sede {reserva.sede}
-                  <div>{formatearFechaPe(reserva.fecha_hora_cita || reserva.fecha_hora)}</div>
-                </div>
-                <div className="cli-acciones">
-                  <span className={`cli-badge ${claseBadgeEstado(reserva.estado || reserva.estado_asistencia)}`}>
-                    {etiquetaEstadoReserva(reserva.estado || reserva.estado_asistencia)}
-                  </span>
-                  {(reserva.estado === 'pendiente' || reserva.estado_asistencia === 'pendiente') && (
-                    <button
-                      onClick={() => handleCancelar(reserva.id_cita)}
-                      disabled={cargando}
-                      className="cli-btn-cancelar"
-                    >
-                      Cancelar
-                    </button>
-                  )}
-                </div>
-              </li>
-            ))}
-          </ul>
-        ) : (
-          <p className="ayuda">No tienes reservas registradas.</p>
-        )}
-      </div>
+      {pagando && (
+        <PagoSimulado
+          reserva={pagando}
+          onCerrar={() => { setPagando(null); cargarReservas(); }}
+          onPagado={() => { if (onAviso) onAviso('Pago registrado. ¡Gracias!', 'exito'); }}
+        />
+      )}
     </div>
   );
 }

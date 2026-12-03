@@ -127,3 +127,54 @@ test('textoFalta: minutos y horas legibles', () => {
   assert.equal(textoFalta(60), '1 h');
   assert.equal(textoFalta(95), '1 h 35 min');
 });
+
+test('agenda: agrupa por día, ignora canceladas y cuenta por día', async () => {
+  const { agruparPorDia, contarPorDia, citasVigentes, diasDesde, claveDia } = await import('../src/lib/logica.js');
+  const f = (d, h) => new Date(2026, 10, d, h, 0).toISOString();
+  const citas = [
+    { id_cita: 'a', fecha_hora_cita: f(26, 18), estado_asistencia: 'pendiente' },
+    { id_cita: 'b', fecha_hora_cita: f(25, 9), estado_asistencia: 'pendiente' },
+    { id_cita: 'c', fecha_hora_cita: f(25, 7), estado_asistencia: 'pendiente' },
+    { id_cita: 'd', fecha_hora_cita: f(25, 12), estado_asistencia: 'cancelo' }
+  ];
+  assert.equal(citasVigentes(citas).length, 3);
+  assert.deepEqual(contarPorDia(citas), { '2026-11-25': 2, '2026-11-26': 1 });
+  const g = agruparPorDia(citas);
+  assert.deepEqual(g.map((x) => x.dia), ['2026-11-25', '2026-11-26']);
+  assert.deepEqual(g[0].citas.map((x) => x.id_cita), ['c', 'b']);   // ordenadas por hora
+  assert.equal(claveDia(f(5, 23)), '2026-11-05');
+  assert.deepEqual(diasDesde('2026-11-29', 3), ['2026-11-29', '2026-11-30', '2026-12-01']);
+});
+
+test('pago simulado: Luhn, formatos y validación de cada medio', async () => {
+  const L = await import('../src/features/cliente/logica.js');
+  assert.equal(L.luhnValido('4111 1111 1111 1111'), true);
+  assert.equal(L.luhnValido('4111 1111 1111 1112'), false);
+  assert.equal(L.formatearTarjeta('4111111111111111999'), '4111 1111 1111 1111');
+  assert.equal(L.formatearVencimiento('1228'), '12/28');
+  const hoy = new Date(2026, 10, 26);
+  assert.equal(L.vencimientoValido('11/26', hoy), true);
+  assert.equal(L.vencimientoValido('10/26', hoy), false);
+  assert.equal(L.vencimientoValido('13/30', hoy), false);
+  const bien = { numero: '4111 1111 1111 1111', titular: 'Cristian Candela', vence: '12/29', cvv: '123' };
+  assert.equal(L.evaluarPago('visa', bien, hoy).ok, true);
+  assert.ok(L.evaluarPago('visa', { ...bien, cvv: '12' }, hoy).errores.cvv);
+  assert.ok(L.evaluarPago('visa', { ...bien, numero: '5555 5555 5555 4444' }, hoy).errores.numero, 'solo Visa');
+  const rech = L.evaluarPago('visa', { ...bien, numero: '4000 0000 0000 0002' }, hoy);
+  assert.equal(rech.ok, false); assert.ok(rech.rechazo);
+  assert.equal(L.evaluarPago('yape', { celular: '987654321', codigo: '123456' }, hoy).ok, true);
+  assert.ok(L.evaluarPago('yape', { celular: '787654321', codigo: '123456' }, hoy).errores.celular);
+  assert.ok(L.evaluarPago('yape', { celular: '987654321', codigo: '000000' }, hoy).rechazo);
+  assert.equal(L.evaluarPago('plin', { celular: '912345678' }, hoy).ok, true);
+});
+
+test('política de reembolso: completo con 2 h o más de anticipación, sin reembolso si falta menos', async () => {
+  const { politicaReembolso } = await import('../src/features/cliente/logica.js');
+  const ahora = new Date(2026, 10, 26, 10, 0);
+  const en = (h) => new Date(ahora.getTime() + h * 3600000).toISOString();
+  const pagada = (h) => ({ estado_pago: 'pagada', tarifa_aplicada: 15, fecha_hora_cita: en(h) });
+  assert.deepEqual(politicaReembolso(pagada(3), ahora), { pagada: true, reembolsa: true, monto: 15 });
+  assert.equal(politicaReembolso(pagada(2), ahora).reembolsa, true);          // justo 2 h: aún reembolsa
+  assert.equal(politicaReembolso(pagada(1.5), ahora).reembolsa, false);
+  assert.equal(politicaReembolso({ estado_pago: 'pendiente', tarifa_aplicada: 15, fecha_hora_cita: en(5) }, ahora).pagada, false);
+});
