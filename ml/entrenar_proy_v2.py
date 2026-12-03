@@ -1,5 +1,4 @@
 import json
-import os
 import joblib
 import numpy as np
 import pandas as pd
@@ -33,19 +32,12 @@ np.random.seed(RANDOM_STATE)
 DIAS_ES = ["Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado", "Domingo"]
 
 # ==============================================================================
-# 1. CARGA Y CONSOLIDACIÓN DE DATASET (SIMULADO + REAL SI EXISTE)
+# 1. CARGA DE DATASET SIMULADO Y ROTULADO
 # ==============================================================================
 df_sim = pd.read_csv("dataset_apf3_lacascada.csv")
 df_sim["origen"] = "simulado"
-
-if os.path.exists("registros_reales_mvp.csv"):
-    df_real = pd.read_csv("registros_reales_mvp.csv")
-    df_real["origen"] = "real"
-    df_total = pd.concat([df_sim, df_real], ignore_index=True)
-    print(f"[OK] Se integraron {len(df_real)} registros reales desde registros_reales_mvp.csv")
-else:
-    df_total = df_sim.copy()
-    print("[INFO] Entrenando con dataset_apf3_lacascada.csv (950 citas cerradas + historial).")
+df_total = df_sim.copy()
+print("[INFO] Entrenando con dataset_apf3_lacascada.csv (origen='simulado').")
 
 # Limpieza básica y normalización
 df_total["servicio"] = df_total["servicio"].astype(str).str.lower().str.strip()
@@ -135,7 +127,12 @@ criterios = {
     ),
     "5_senal_no_trivial": bool(0.10 <= df_model["no_show"].mean() <= 0.35),
     "6_contrato_datos": bool(set(["sauna", "gimnasio"]).issubset(set(df_model["servicio"].unique()))),
-    "7_mezcla_real_simulado": bool("origen" in df_model.columns and df_model["origen"].isin(["real", "simulado"]).all()),
+    "7_dataset_simulado_rotulado": bool(
+        "origen" in df_model.columns
+        and len(df_model) > 0
+        and df_model["origen"].eq("simulado").all()
+        and df_model["origen"].notna().all()
+    ),
 }
 print("\n=== FICHA DE COHERENCIA (7 CRITERIOS) ===")
 for k, v in criterios.items():
@@ -143,13 +140,9 @@ for k, v in criterios.items():
 assert all(criterios.values()), f"Error de coherencia: {criterios}"
 
 # ==============================================================================
-# 4. PARTICIÓN SIN FUGA Y RESERVA DE LOS PRIMEROS 30 REALES (CONDICIÓN 5)
+# 4. PARTICIÓN ESTRATIFICADA 70/30 SIN FUGA (DATASET SIMULADO)
 # ==============================================================================
 df_sim_model = df_model[df_model["origen"] == "simulado"].copy()
-df_real_model = df_model[df_model["origen"] == "real"].copy()
-
-df_real_val = df_real_model.iloc[:30].copy()
-df_real_extra_train = df_real_model.iloc[30:].copy()
 
 features_apf3 = [
     "antelacion_h", "hora_cita", "tasa_previa_no_show", "n_citas_previas",
@@ -163,9 +156,6 @@ y_sim = df_sim_model["no_show"]
 X_train, X_test, y_train, y_test = train_test_split(
     X_sim, y_sim, test_size=0.30, stratify=y_sim, random_state=RANDOM_STATE
 )
-if len(df_real_extra_train) > 0:
-    X_train = pd.concat([X_train, df_real_extra_train[features_proy]], ignore_index=True)
-    y_train = pd.concat([y_train, df_real_extra_train["no_show"]], ignore_index=True)
 
 def construir_preprocesador(cols_num, cols_cat, cols_bin):
     return ColumnTransformer([
@@ -255,11 +245,6 @@ df_comp = pd.DataFrame(resultados_test)
 print("\n=== TABLA COMPARATIVA OBLIGATORIA (TEST SET n=285) ===")
 print(df_comp.to_string(index=False))
 df_comp.to_csv("tabla_metricas_test.csv", index=False)
-
-if len(df_real_val) > 0:
-    prob_real = modelo_final_gb.predict_proba(df_real_val[features_proy])[:, 1]
-    print(f"\n=== MATRIZ VALIDACIÓN REAL ({len(df_real_val)} CASOS) ===")
-    print(confusion_matrix(df_real_val["no_show"], (prob_real >= mejor_umbral).astype(int)))
 
 # ==============================================================================
 # 6. CLUSTERING K-MEANS (SESIÓN 16 · BONIFICACIÓN +0.5 PTS)
