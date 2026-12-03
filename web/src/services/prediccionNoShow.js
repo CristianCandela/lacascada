@@ -1,37 +1,143 @@
 import { supabase } from "../lib/supabase";
 
-const API_PREDICCION_URL = (import.meta.env.VITE_API_NOSHOW_URL || "").replace(/\/+$/, "");
+const ENV_API_URL = (import.meta.env.VITE_API_NOSHOW_URL || "").replace(/\/+$/, "");
+const ES_LOCALHOST =
+  typeof window !== "undefined" &&
+  (window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1");
+
+const API_PREDICCION_URL = ENV_API_URL || (ES_LOCALHOST ? "http://127.0.0.1:8000" : "");
+const STORAGE_AUDITORIA_KEY = "lacascada_auditoria_ml_v2";
+const TIMEOUT_ML_MS = 5000;
+
+// Tarifas referenciales por sesión (S/) para estimar ingresos en riesgo en Administración
+const TARIFA_REFERENCIAL_SOLES = {
+  sauna: 25,
+  gimnasio: 15,
+};
 
 /**
- * Construye el payload JSON exacto que espera el endpoint `/predecir` de FastAPI (`predecir.py`).
+ * Construye el payload JSON anonimizado (Ley N.° 29733) que espera `/predecir`.
  */
 export function mapearCitaParaModelo(cita, historialCliente = { citas_cerradas: 0, no_shows: 0 }) {
+  const servicio = String(cita.servicio || "sauna").toLowerCase().trim();
+  const citasCerradas = Number(historialCliente?.citas_cerradas ?? 0);
+  const noShows = Number(historialCliente?.no_shows ?? 0);
+
   return {
     id_cita: cita.id_cita,
     id_cliente: cita.id_cliente,
-    servicio: cita.servicio,
+    servicio,
     sede: cita.sede,
     fecha_hora_cita: cita.fecha_hora_cita,
     fecha_hora_registro: cita.fecha_hora_registro,
     recordatorio_enviado_en: cita.recordatorio_enviado_en || null,
     confirmada_en: cita.confirmada_en || null,
     historial_30d: {
-      citas_cerradas: Number(historialCliente?.citas_cerradas ?? 0),
-      no_shows: Number(historialCliente?.no_shows ?? 0),
+      citas_cerradas: citasCerradas,
+      no_shows: noShows,
     },
+    tiene_membresia_activa: servicio === "gimnasio" || citasCerradas > 0 ? 1 : 0,
+    antiguedad_membresia_dias: servicio === "gimnasio" || citasCerradas > 0 ? citasCerradas * 12 + 15 : -1,
   };
 }
 
 /**
- * Lee citas pendientes desde Supabase, consulta `riesgo_clientes()`,
- * obtiene las probabilidades desde `modelo_no_show.joblib` en Render
+ * Regla heurística de contingencia (degradación controlada si Render/FastAPI no responde).
+ */
+function predecirConReglaRespaldo(payload, motivo = "Servicio ML no disponible") {
+  const n = Number(payload?.historial_30d?.citas_cerradas ?? 0);
+  const ns = Number(payload?.historial_30d?.no_shows ?? 0);
+  const tasa = n > 0 ? ns / n : 0;
+  const sinConfirmar = !payload.confirmada_en;
+  const esSauna = payload.servicio === "sauna";
+
+  const riesgoAlto = (tasa >= 0.3 && n >= 2) || (esSauna && sinConfirmar && n === 0);
+  const probEstimada = riesgoAlto ? Math.max(0.32, Number(tasa.toFixed(4))) : 0.14;
+
+  return {
+    id_cita: payload.id_cita,
+    prob_no_show: probEstimada,
+    umbral: 0.25,
+    pred_no_show: riesgoAlto ? 1 : 0,
+    nivel_riesgo: riesgoAlto ? "alto" : "bajo",
+    segmento_cliente: esSauna ? "Usuario puntual de Sauna (respaldo)" : "Socio habitual de Gimnasio (respaldo)",
+    accion_sugerida: riesgoAlto
+      ? "Enviar recordatorio por WhatsApp (wa.me) y confirmar cupo (regla de respaldo activa)"
+      : "Sin acción adicional",
+    version_modelo: "regla-respaldo-mvp",
+    fecha_version: "2026-11-30",
+    modo_respaldo: true,
+    motivo_respaldo: motivo,
+  };
+}
+
+/**
+ * Registra cada predicción en localStorage (entrada, salida, probabilidad, versión y fecha/hora).
+ */
+function registrarAuditoriaML(payloads, predicciones) {
+  if (typeof window === "undefined") return;
+  try {
+    const actuales = obtenerAuditoriaML();
+    const ahoraIso = new Date().toISOString();
+    const mapaPayload = new Map(payloads.map((p) => [p.id_cita, p]));
+
+    const nuevos = predicciones
+      .map((pred) => {
+        const entrada = mapaPayload.get(pred.id_cita) || {};
+        // Evita duplicar la misma cita con misma versión y probabilidad en menos de 2 minutos
+        const reciente = actuales.find(
+          (item) =>
+            item.id_cita === pred.id_cita &&
+            item.version_modelo === pred.version_modelo &&
+            Number(item.prob_no_show) === Number(pred.prob_no_show) &&
+            Math.abs(new Date(ahoraIso) - new Date(item.fecha_hora_prediccion)) < 120000
+        );
+        if (reciente) return null;
+
+        return {
+          id_auditoria: `${pred.id_cita}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          id_cita: pred.id_cita,
+          servicio: entrada.servicio || "sauna",
+          sede: entrada.sede || "Túpac Amaru",
+          entrada,
+          prob_no_show: pred.prob_no_show,
+          umbral: pred.umbral,
+          pred_no_show: pred.pred_no_show,
+          nivel_riesgo: pred.nivel_riesgo,
+          segmento_cliente: pred.segmento_cliente || "Sin segmentar",
+          version_modelo: pred.version_modelo || "apf3-g04-v2",
+          modo_respaldo: Boolean(pred.modo_respaldo),
+          fecha_hora_prediccion: ahoraIso,
+        };
+      })
+      .filter(Boolean);
+
+    if (nuevos.length > 0) {
+      const consolidado = [...nuevos, ...actuales].slice(0, 250);
+      window.localStorage.setItem(STORAGE_AUDITORIA_KEY, JSON.stringify(consolidado));
+    }
+  } catch {
+    // Ignorar errores de cuota de almacenamiento
+  }
+}
+
+export function obtenerAuditoriaML() {
+  if (typeof window === "undefined") return [];
+  try {
+    const raw = window.localStorage.getItem(STORAGE_AUDITORIA_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Lee citas pendientes futuras (Sauna y Gimnasio), consulta historial,
+ * invoca FastAPI (`apf3-g04-v2` + K-Means) con degradación controlada
  * y devuelve la lista ordenada de mayor a menor riesgo.
  */
 export async function obtenerCitasPriorizadas() {
-  if (!API_PREDICCION_URL) {
-    throw new Error("Falta configurar la variable de entorno VITE_API_NOSHOW_URL");
-  }
-
   const { data: citas, error: errCitas } = await supabase
     .from("citas")
     .select(`
@@ -53,31 +159,68 @@ export async function obtenerCitasPriorizadas() {
   if (!citas || citas.length === 0) return [];
 
   const idsClientes = [...new Set(citas.map((c) => c.id_cliente))];
-  const { data: riesgos, error: errRiesgo } = await supabase.rpc("riesgo_clientes", { p_ids: idsClientes });
-  if (errRiesgo) throw errRiesgo;
+  let mapaHistorial = new Map();
 
-  const mapaHistorial = new Map(
-    (riesgos || []).map((r) => [
-      r.id_cliente,
-      { citas_cerradas: r.total, no_shows: r.no_asistio },
-    ])
-  );
+  try {
+    const { data: riesgos, error: errRiesgo } = await supabase.rpc("riesgo_clientes", { p_ids: idsClientes });
+    if (!errRiesgo && Array.isArray(riesgos)) {
+      mapaHistorial = new Map(
+        riesgos.map((r) => [
+          r.id_cliente,
+          { citas_cerradas: r.total, no_shows: r.no_asistio },
+        ])
+      );
+    }
+  } catch {
+    // En modo mock o si RPC no responde, continúa con historial en 0
+  }
 
   const payloads = citas.map((c) =>
     mapearCitaParaModelo(c, mapaHistorial.get(c.id_cliente))
   );
 
-  const resp = await fetch(`${API_PREDICCION_URL}/predecir`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payloads),
-  });
+  let predicciones = [];
 
-  if (!resp.ok) {
-    throw new Error(`Error del servicio ML (${resp.status})`);
+  if (!API_PREDICCION_URL) {
+    predicciones = payloads.map((p) =>
+      predecirConReglaRespaldo(p, "Variable VITE_API_NOSHOW_URL no configurada")
+    );
+  } else {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), TIMEOUT_ML_MS);
+
+    try {
+      const resp = await fetch(`${API_PREDICCION_URL}/predecir`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payloads),
+        signal: controller.signal,
+      });
+      clearTimeout(timer);
+
+      if (!resp.ok) {
+        const detalle = await resp.text().catch(() => "");
+        throw new Error(`HTTP ${resp.status}${detalle ? `: ${detalle}` : ""}`);
+      }
+
+      const data = await resp.json();
+      predicciones = (Array.isArray(data) ? data : [data]).map((item) => ({
+        ...item,
+        modo_respaldo: false,
+        motivo_respaldo: null,
+      }));
+    } catch (err) {
+      clearTimeout(timer);
+      const motivo =
+        err?.name === "AbortError"
+          ? "Tiempo de espera agotado (>5 s) al conectar con el servidor ML"
+          : `Fallo de conexión con el servidor ML (${err?.message || "red"})`;
+      predicciones = payloads.map((p) => predecirConReglaRespaldo(p, motivo));
+    }
   }
 
-  const predicciones = await resp.json();
+  registrarAuditoriaML(payloads, predicciones);
+
   const mapaPred = new Map(predicciones.map((p) => [p.id_cita, p]));
 
   return citas
@@ -87,6 +230,60 @@ export async function obtenerCitasPriorizadas() {
       prediccion: mapaPred.get(cita.id_cita),
     }))
     .sort((a, b) => (b.prediccion?.prob_no_show ?? 0) - (a.prediccion?.prob_no_show ?? 0));
+}
+
+/**
+ * Genera el resumen ejecutivo de ML para el panel de Administración (Sauna + Gimnasio,
+ * ingresos en riesgo en S/, clústeres K-Means y auditoría en vivo).
+ */
+export async function obtenerAnaliticaMLAdmin() {
+  const citasEvaluadas = await obtenerCitasPriorizadas();
+  const auditoria = obtenerAuditoriaML();
+
+  const resumenServicios = {
+    sauna: { total: 0, altoRiesgo: 0, ingresosEnRiesgo: 0 },
+    gimnasio: { total: 0, altoRiesgo: 0, ingresosEnRiesgo: 0 },
+  };
+
+  const conteoSegmentos = {};
+
+  for (const item of citasEvaluadas) {
+    const srv = String(item.servicio || "sauna").toLowerCase().includes("gim") ? "gimnasio" : "sauna";
+    const pred = item.prediccion || {};
+    const esAlto = pred.nivel_riesgo === "alto" || pred.pred_no_show === 1;
+
+    resumenServicios[srv].total += 1;
+    if (esAlto) {
+      resumenServicios[srv].altoRiesgo += 1;
+      resumenServicios[srv].ingresosEnRiesgo += TARIFA_REFERENCIAL_SOLES[srv] || 20;
+    }
+
+    const seg = pred.segmento_cliente || "Sin segmentar";
+    conteoSegmentos[seg] = (conteoSegmentos[seg] || 0) + 1;
+  }
+
+  const totalPendientes = citasEvaluadas.length;
+  const totalAltoRiesgo = resumenServicios.sauna.altoRiesgo + resumenServicios.gimnasio.altoRiesgo;
+  const totalIngresosRiesgo =
+    resumenServicios.sauna.ingresosEnRiesgo + resumenServicios.gimnasio.ingresosEnRiesgo;
+
+  const modoRespaldoActivo = citasEvaluadas.some((c) => c.prediccion?.modo_respaldo);
+  const versionActiva =
+    citasEvaluadas[0]?.prediccion?.version_modelo ||
+    auditoria[0]?.version_modelo ||
+    "apf3-g04-v2";
+
+  return {
+    totalPendientes,
+    totalAltoRiesgo,
+    totalIngresosRiesgo,
+    resumenServicios,
+    conteoSegmentos,
+    modoRespaldoActivo,
+    versionActiva,
+    citasEvaluadas,
+    auditoria,
+  };
 }
 
 export async function marcarRecordatorioEnviado(idCita) {

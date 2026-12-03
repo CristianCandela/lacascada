@@ -54,6 +54,15 @@ export default function CitasPorRecordar({ onAviso }) {
     cargarAgenda();
   }, [cargarAgenda]);
 
+  const infoRespaldo = useMemo(() => {
+    const citaRespaldo = citas.find((c) => c.prediccion?.modo_respaldo);
+    if (!citaRespaldo) return null;
+    return {
+      activo: true,
+      motivo: citaRespaldo.prediccion?.motivo_respaldo || "Servidor ML en modo contingencia",
+    };
+  }, [citas]);
+
   const resumen = useMemo(() => {
     const total = citas.length;
     const alto = citas.filter((c) => c.prediccion?.nivel_riesgo === "alto").length;
@@ -121,13 +130,32 @@ export default function CitasPorRecordar({ onAviso }) {
           <h2>Citas por recordar · Priorización ML</h2>
           <p className="subtitulo">
             Ordenadas por probabilidad de inasistencia (modelo{" "}
-            <code>{citas[0]?.prediccion?.version_modelo || "apf3-g04-v1"}</code>)
+            <code>{citas[0]?.prediccion?.version_modelo || "apf3-g04-v2"}</code> · GB v2 + K-Means)
           </p>
         </div>
         <button type="button" className="btn-secundario" onClick={cargarAgenda} disabled={cargando}>
           {cargando ? "Actualizando..." : "Recargar scores"}
         </button>
       </header>
+
+      {infoRespaldo?.activo && (
+        <div
+          role="status"
+          style={{
+            backgroundColor: "#fef3c7",
+            border: "1px solid #f59e0b",
+            color: "#92400e",
+            borderRadius: "8px",
+            padding: "10px 14px",
+            marginBottom: "14px",
+            fontSize: "0.9rem",
+          }}
+        >
+          <strong>Modo de degradación controlada activo:</strong> {infoRespaldo.motivo}. Se está
+          aplicando la regla heurística de respaldo para continuar priorizando recordatorios de
+          Sauna y Gimnasio.
+        </div>
+      )}
 
       <div className="kpi-grid">
         <button
@@ -214,7 +242,7 @@ export default function CitasPorRecordar({ onAviso }) {
             <thead>
               <tr>
                 <th>Riesgo ML</th>
-                <th>Cliente / Historial 30d</th>
+                <th>Cliente / Perfil K-Means</th>
                 <th>Turno y Sede</th>
                 <th>Estado Contacto</th>
                 <th>Acción Recepción (Mago de Oz)</th>
@@ -234,18 +262,24 @@ export default function CitasPorRecordar({ onAviso }) {
                         {esAlto ? "ALTO" : "BAJO"} · {pct}%
                       </span>
                       <div className="meta-umbral">
-                        Umbral: {((pred.umbral ?? 0.45) * 100).toFixed(0)}%
+                        Umbral: {((pred.umbral ?? 0.25) * 100).toFixed(0)}%
                       </div>
                     </td>
 
                     <td>
-                      <strong>
-                        {cita.clientes?.nombre}
-                      </strong>
+                      <strong>{cita.clientes?.nombre}</strong>
                       <div className="meta-sub">
                         Tel: {cita.clientes?.telefono || "Sin número"} · Faltas 30d:{" "}
                         {cita.historial_30d.no_shows}/{cita.historial_30d.citas_cerradas}
                       </div>
+                      {pred.segmento_cliente && (
+                        <div
+                          className="meta-sub"
+                          style={{ color: "#4338ca", fontWeight: 500, marginTop: "2px" }}
+                        >
+                          Segmento: {pred.segmento_cliente}
+                        </div>
+                      )}
                     </td>
 
                     <td>

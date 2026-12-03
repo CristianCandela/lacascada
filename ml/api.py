@@ -6,7 +6,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
-from predecir import cargar_modelo, predecir
+from predecir import cargar_clustering, cargar_modelo, predecir
 
 
 class Historial30d(BaseModel):
@@ -24,17 +24,20 @@ class RegistroCita(BaseModel):
     recordatorio_enviado_en: Optional[str] = None
     confirmada_en: Optional[str] = None
     historial_30d: Optional[Historial30d] = None
+    tiene_membresia_activa: Optional[int] = None
+    antiguedad_membresia_dias: Optional[int] = None
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     cargar_modelo()
+    cargar_clustering()
     yield
 
 
 app = FastAPI(
     title="API Predicción No-Show · LA CASCADA E.I.R.L.",
-    version="1.0.0",
+    version="2.0.0",
     lifespan=lifespan,
 )
 
@@ -58,11 +61,14 @@ app.add_middleware(
 @app.get("/health")
 def health_check():
     bundle = cargar_modelo()
+    cluster_bundle = cargar_clustering()
     return {
         "status": "ok",
         "version_modelo": bundle.get("version_modelo"),
+        "fecha_version": bundle.get("fecha_version", "2026-11-30"),
         "nombre_modelo": bundle.get("nombre_modelo"),
         "umbral": bundle.get("umbral"),
+        "clustering_activo": cluster_bundle is not None,
         "sklearn": bundle.get("sklearn"),
     }
 
